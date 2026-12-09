@@ -14,6 +14,11 @@ in one list shared by all sources, with a stamp array marking which
 entries belong to the current run, so a new source costs no O(N)
 re-initialisation (this matters for the many-sources test).
 
+The graph is stored in CSR form -- one flat neighbour array, one flat
+weight array and one offsets array -- so the relaxation loop walks two
+plain lists of ints instead of unpacking (node, weight) tuples, which
+is measurably faster in CPython and decides the timing heat.
+
 No edge is dropped and no node is pruned: parallel edges, zero-weight
 edges and zero-weight cycles are all handled by Dijkstra as written
 (the lightest parallel edge wins naturally; a zero-weight edge is
@@ -50,12 +55,32 @@ def main():
     m = next(it)
     q = next(it)
 
-    adj = [[] for _ in range(n)]
-    for _ in range(m):
+    # Build the CSR adjacency: count out-degrees, prefix-sum into
+    # offsets, then fill the flat neighbour/weight arrays in one pass.
+    # Parallel edges are all kept, in input order.
+    deg = [0] * n
+    raw = [0] * (3 * m)
+    for i in range(m):
         u = next(it)
         v = next(it)
         w = next(it)
-        adj[u].append((v, w))
+        raw[3 * i] = u
+        raw[3 * i + 1] = v
+        raw[3 * i + 2] = w
+        deg[u] += 1
+    off = [0] * (n + 1)
+    for u in range(n):
+        off[u + 1] = off[u] + deg[u]
+    nbr = [0] * m
+    wgt = [0] * m
+    cursor = off[:-1]
+    for i in range(m):
+        u = raw[3 * i]
+        pos = cursor[u]
+        nbr[pos] = raw[3 * i + 1]
+        wgt[pos] = raw[3 * i + 2]
+        cursor[u] = pos + 1
+    del raw, deg, cursor
 
     # Group queries by source; per source, target -> query indexes.
     by_src = {}
@@ -95,8 +120,9 @@ def main():
                 remaining -= 1
                 if remaining == 0:
                     break
-            for v, w in adj[u]:
-                nd = d + w
+            for pos in range(off[u], off[u + 1]):
+                v = nbr[pos]
+                nd = d + wgt[pos]
                 if stamp[v] != run or nd < dist[v]:
                     stamp[v] = run
                     dist[v] = nd
